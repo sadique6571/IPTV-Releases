@@ -1,0 +1,65 @@
+name: Publish verified downloads
+on:
+  push:
+    branches: ['incoming/**']
+permissions:
+  contents: write
+concurrency:
+  group: publish-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Reassemble and validate signed assets
+        run: |
+          set -euo pipefail
+          mkdir out
+          cat delivery/part-* | tar -xf - -C out
+          cd out
+          tag=$(cat ../delivery/tag)
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            node ../verify-android.js
+          elif [[ "$tag" =~ ^(linux-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            version=${tag##*v}
+            if [[ "$tag" = linux-* ]]; then
+              files=("IPTV-Desktop-$version-linux-amd64.deb" "IPTV-Desktop-$version-linux-x64.tar.gz")
+            else
+              files=("IPTV-Desktop-Setup-$version.exe")
+              for x in routes.json channels.m3u; do
+                ssh-keygen -Y verify -f ../release-signers -I iptv-desktop -n iptv-channels -s "$x.sig" < "$x"
+              done
+              test -s latest.yml
+            fi
+            for x in "${files[@]}"; do
+              ssh-keygen -Y verify -f ../release-signers -I iptv-desktop -n file -s "$x.sig" < "$x"
+            done
+          else exit 1; fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Publish release and update platform index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=false
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then latest=true; fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" out/* --target main --latest="$latest" --title "$(cat delivery/title)" --notes-file delivery/notes
+          fi
+          if [[ -f out/IPTV.apk ]]; then
+            git fetch origin main
+            git checkout -B public-index FETCH_HEAD
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            for i in 1 2 3; do
+              git fetch origin main
+              git checkout -B public-index FETCH_HEAD
+              if [[ -f feeds/android.json ]] && (( $(jq .versionCode feeds/android.json) >= $(jq .versionCode out/update.json) )); then break; fi
+              cp out/update.json feeds/android.json
+              git add feeds/android.json
+              git commit -m "Android update $TAG"
+              if git push origin HEAD:main; then break; elif [[ "$i" == 3 ]]; then exit 1; fi
+            done
+          fi
+          git push origin --delete "$GITHUB_REF_NAME"
