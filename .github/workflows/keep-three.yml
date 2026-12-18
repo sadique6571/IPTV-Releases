@@ -1,4 +1,4 @@
-name: Keep latest three builds per platform
+name: Keep latest release and three builds per platform
 on:
   workflow_run:
     workflows: ["Publish verified downloads"]
@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 35
     steps:
       # Never check out or execute code from the triggering run.
-      - name: Keep three published releases and three artifact runs per platform
+      - name: Keep one published release and three artifact runs per platform
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIEW: ${{ inputs.preview }}
@@ -111,7 +111,8 @@ jobs:
            for(const [key,map] of groups){
             const builds=[...map.values()].sort((a,b)=>b.time-a.time||b.id-a.id);
             const rel=key.startsWith('releases/');
-            const keep=builds.slice(0,3),remove=builds.slice(3);
+            const limit=rel?1:3;
+            const keep=builds.slice(0,limit),remove=builds.slice(limit);
             log(repo,key,'keep',keep.map(x=>x.items[0].tag_name||x.id).join(','),'remove',remove.length);
             for(const b of remove){
               if(!rel && Date.now()-b.time<86400000){
